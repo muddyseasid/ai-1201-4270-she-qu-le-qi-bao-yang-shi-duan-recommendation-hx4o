@@ -11,6 +11,7 @@
 | M5 bench_turnover | 按闭合返修率与忙碌度校准推荐顺序 | `bench_turnover.service` | `src/reedservice/bench_turnover/decisions.py` `src/reedservice/bench_turnover/contracts.py` | `tests/test_bench_turnover.py` |
 | M6 capacity_calendar | 剩余机台窗口须覆盖消毒及验收时长 | `capacity_calendar.service` | `src/reedservice/capacity_calendar/decisions.py` `src/reedservice/capacity_calendar/contracts.py` | `tests/test_capacity_calendar.py` |
 | M7 appointment_options | 按交付门槛生成业务动作，附参考数据和诊断。 | `appointment_options.service` | `src/reedservice/appointment_options/publication.py` `src/reedservice/appointment_options/contracts.py` | `tests/test_appointment_options.py` |
+| M8 strategy_review | 返修率排序候选策略的提案、隔离重放、批准接管与撤回失效。 | `strategy_review.service` | `src/reedservice/strategy_review/service.py` `src/reedservice/strategy_review/replay.py` `src/reedservice/strategy_review/contracts.py` | `tests/test_strategy_review.py` |
 
 ## 边界回归
 
@@ -26,3 +27,8 @@
 | TRAP-44 | 未知主版本回落并输出来源，不用未映射的高置信字段。 | `src/reedservice/booking_feature_map/decisions.py` | `tests/test_booking_feature_map.py::TestBusinessRules::test_unmapped_reading_has_fallback` |
 | TRAP-31 | 极端 logit 转换为有限的概率。 | `src/reedservice/bench_turnover/decisions.py` | `tests/test_bench_turnover.py::TestBusinessRules::test_extreme_logit` |
 | TRAP-23 | 档期结束端点不能排入新任务。 | `src/reedservice/capacity_calendar/decisions.py` | `tests/test_capacity_calendar.py::TestBusinessRules::test_exclusive_end` |
+| TRAP-61 | 晚于查询时刻的耗时报告不得参与重放打分。 | `src/reedservice/bench_turnover/decisions.py` | `tests/test_strategy_review.py::TestFutureReportGuard::test_report_later_than_query_clock_is_excluded_from_replay_scoring` |
+| TRAP-62 | 未评估或评估不通过的候选策略不能接管，预约首推保留旧策略。 | `src/reedservice/strategy_review/service.py` | `tests/test_strategy_review.py::TestApprovalAndTakeover::test_unapproved_candidate_keeps_old_policy_and_normal_first_pick` |
+| TRAP-63 | 冷门乐器少一个可用首推即拒绝接管。 | `src/reedservice/strategy_review/service.py` | `tests/test_strategy_review.py::TestApprovalAndTakeover::test_niche_instrument_must_not_lose_a_first_pick_slot` |
+| TRAP-64 | 机台撤回后引用该机台的发布批准随即失效。 | `src/reedservice/desk.py` | `tests/test_strategy_review.py::TestWithdrawalInvalidation::test_withdrawal_endpoint_invalidates_related_grant` |
+| TRAP-65 | 重放只在冻结台账上计算，不推进发布版本，也不改写在线首推。 | `src/reedservice/strategy_review/replay.py` | `tests/test_strategy_review.py::TestReplayIsolation::test_replay_does_not_promote_policy_or_change_revision` |

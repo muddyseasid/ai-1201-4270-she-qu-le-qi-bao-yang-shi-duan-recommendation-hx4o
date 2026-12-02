@@ -8,11 +8,13 @@ from .repair_skillband import service as repair_skillband
 from .bench_turnover import service as bench_turnover
 from .capacity_calendar import service as capacity_calendar
 from .appointment_options import service as appointment_options
+from .strategy_review.service import StrategyReviewService
 
 ORDER = (instrument_terms, bench_slots, booking_feature_map, repair_skillband, bench_turnover, capacity_calendar, appointment_options)
 OPERATORS = {module.STAGE: module for module in ORDER}
 LEXICON, INVENTORY, *RULES, DELIVERY = ORDER
 PROTECTED = ()
+TURNOVER_STAGE = bench_turnover.STAGE
 
 
 def parse_operations(raw):
@@ -47,6 +49,7 @@ def parse_release(raw):
 class BenchDesk:
     def __init__(self, filename):
         self.journal = WorkshopRegister(filename)
+        self.review = StrategyReviewService(self)
 
     def publish(self, delta):
         nonce, base_revision, summary, reference = parse_release(delta)
@@ -78,10 +81,19 @@ class BenchDesk:
             actual = next_revision if real_change else observed
             if real_change:
                 self.journal.commit_release(transaction,actual,observed,reference,summary,packages,hard_stops)
+                self._invalidate_withdrawn_grants(transaction, hard_stops, actual)
             evidence = {'revision':actual,'parent':observed,'restored_from':reference,'profiles':packages,
                         'changes':changes,'rejected':issues,'withdrawal_changes':len(hard_stops),'replayed':False}
             transaction.execute('INSERT INTO commands VALUES (?,?,?)',(nonce,command_hash,encode(evidence)))
             return evidence
+
+    def _invalidate_withdrawn_grants(self, transaction, hard_stops, revision):
+        for reference, blocked in hard_stops.items():
+            if not blocked:
+                continue
+            for grant in self.journal.grants_referencing(transaction, reference):
+                self.journal.invalidate_grant(
+                    transaction, grant['grant_id'], f'bench_withdrawn:{reference}')
 
     def select_parent(self, transaction, active, reference):
         if reference is None:
@@ -112,6 +124,7 @@ class BenchDesk:
         with self.journal.transaction(change=True) as db:
             revision = self.journal.head(db)
             source = self.journal.read_profiles(db, revision)
+            grant_trace = self._apply_active_grant(db, demand, source)
             frame = WorkshopReview(demand, previous_service=self.journal.remembered(db, demand),
                           withdrawn=self.journal.withdrawal_refs(db))
 
@@ -121,12 +134,45 @@ class BenchDesk:
                 if module is INVENTORY:
                     frame.indexed = self.journal.find_refs(db, module.STAGE, profile, frame.instrument_terms)
                 module.evaluate(frame, rows)
+            if grant_trace:
+                frame.bench_trace['strategy_grant'] = grant_trace
             exposure = self.journal.record_lookup(db, demand, revision, frame.bench_trace.get('remember'),
                                                   len(frame.service_slots), frame.bench_trace.pop('allocation', None))
         for private_field in ('remember',):
             frame.bench_trace.pop(private_field, None)
         return {'revision': revision, 'request': exposure, 'profiles': frame.bench_profiles, 'result': frame.service_slots,
                 'context': frame.bench_trace, 'reasons': dict(sorted(frame.turnaround_issues.items()))}
+
+    def _apply_active_grant(self, db, demand, source):
+        """Overlay an approved ranking policy onto bench_turnover for this reservation."""
+        lane = demand.scope
+        resolved = self.review.active_policy(db, lane)
+        if resolved is None:
+            return None
+        policy, grant = resolved
+        version, digest, rows = source[TURNOVER_STAGE]
+        overlaid = [dict(row) for row in rows if not (
+            row.get('lane', 'global') == policy.lane and row.get('ref') != policy.ref)]
+        overlaid.append(policy.dump())
+        source[TURNOVER_STAGE] = (version, digest, overlaid)
+        return {'grant_id': grant['grant_id'], 'proposal_id': grant['proposal_id'],
+                'lane': grant['lane'], 'instrument': grant['instrument'],
+                'policy_ref': policy.ref}
+
+    def propose_strategy(self, raw, actor):
+        return self.review.propose(raw, actor)
+
+    def evaluate_strategy(self, raw, actor):
+        return self.review.evaluate_proposal(raw, actor)
+
+    def grant_strategy(self, raw, actor):
+        return self.review.grant_proposal(raw, actor)
+
+    def withdraw_bench(self, raw, actor):
+        return self.review.withdraw_bench(raw, actor)
+
+    def review_status(self):
+        return self.review.review_state()
 
     def feedback(self, raw, actor=None):
         raise ContractError('unsupported_feedback', 'this workflow does not allocate exposures')

@@ -30,6 +30,26 @@ CREATE TABLE IF NOT EXISTS lookups (
     experiment TEXT, arm TEXT, outcome_epoch TEXT);
 CREATE INDEX IF NOT EXISTS conversation_latest ON lookups(actor, thread, id DESC);
 
+CREATE TABLE IF NOT EXISTS strategy_proposals (
+    proposal_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, actor TEXT NOT NULL,
+    lane TEXT NOT NULL, instrument TEXT NOT NULL, payload TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS strategy_evaluations (
+    proposal_id TEXT PRIMARY KEY, evaluated_at INTEGER NOT NULL, clock INTEGER NOT NULL,
+    baseline_top TEXT, candidate_top TEXT, report TEXT NOT NULL,
+    FOREIGN KEY (proposal_id) REFERENCES strategy_proposals(proposal_id));
+CREATE TABLE IF NOT EXISTS strategy_grants (
+    grant_id TEXT PRIMARY KEY, proposal_id TEXT NOT NULL, revision INTEGER NOT NULL,
+    actor TEXT NOT NULL, lane TEXT NOT NULL, instrument TEXT NOT NULL,
+    granted_at INTEGER NOT NULL, invalidated INTEGER NOT NULL DEFAULT 0,
+    invalidated_at INTEGER, invalid_reason TEXT,
+    FOREIGN KEY (proposal_id) REFERENCES strategy_proposals(proposal_id));
+CREATE INDEX IF NOT EXISTS active_grant_index ON strategy_grants(lane, instrument, invalidated);
+CREATE TABLE IF NOT EXISTS strategy_references (
+    grant_id TEXT NOT NULL, bench_ref TEXT NOT NULL,
+    PRIMARY KEY (grant_id, bench_ref),
+    FOREIGN KEY (grant_id) REFERENCES strategy_grants(grant_id));
+CREATE INDEX IF NOT EXISTS strategy_reference_index ON strategy_references(bench_ref);
+
 
 
 INSERT OR IGNORE INTO heads VALUES (1, 0);
@@ -148,3 +168,101 @@ class WorkshopRegister:
                             (demand.actor, revision, demand.thread, clue if demand.thread else None, demand.scope,
                              demand.at, results, experiment, arm, epoch))
         return cursor.lastrowid
+
+    @staticmethod
+    def save_proposal(db, proposal):
+        db.execute('''INSERT INTO strategy_proposals
+                      (proposal_id, revision, actor, lane, instrument, payload, created_at)
+                      VALUES (?,?,?,?,?,?,?)''',
+                   (proposal['proposal_id'], proposal['revision'], proposal['actor'],
+                    proposal['lane'], proposal['instrument'], encode(proposal),
+                    int(time.time())))
+
+    @staticmethod
+    def load_proposal(db, proposal_id):
+        row = db.execute('SELECT payload FROM strategy_proposals WHERE proposal_id=?', (proposal_id,)).fetchone()
+        return json.loads(row['payload']) if row else None
+
+    @staticmethod
+    def save_evaluation(db, evaluation):
+        db.execute('''INSERT INTO strategy_evaluations
+                      (proposal_id, evaluated_at, clock, baseline_top, candidate_top, report)
+                      VALUES (?,?,?,?,?,?)
+                      ON CONFLICT(proposal_id) DO UPDATE SET
+                        evaluated_at=excluded.evaluated_at, clock=excluded.clock,
+                        baseline_top=excluded.baseline_top, candidate_top=excluded.candidate_top,
+                        report=excluded.report''',
+                   (evaluation['proposal_id'], int(time.time()), evaluation['clock'],
+                    evaluation.get('baseline', {}).get('top'),
+                    evaluation.get('candidate', {}).get('top'),
+                    encode(evaluation)))
+
+    @staticmethod
+    def load_evaluation(db, proposal_id):
+        row = db.execute('SELECT report FROM strategy_evaluations WHERE proposal_id=?', (proposal_id,)).fetchone()
+        return json.loads(row['report']) if row else None
+
+    @staticmethod
+    def save_grant(db, grant):
+        db.execute('''INSERT INTO strategy_grants
+                      (grant_id, proposal_id, revision, actor, lane, instrument, granted_at)
+                      VALUES (?,?,?,?,?,?,?)
+                      ON CONFLICT(grant_id) DO UPDATE SET
+                        invalidated=0, invalidated_at=NULL, invalid_reason=NULL,
+                        granted_at=excluded.granted_at''',
+                   (grant['grant_id'], grant['proposal_id'], grant['revision'],
+                    grant['actor'], grant['lane'], grant['instrument'], int(time.time())))
+        db.executemany('INSERT OR IGNORE INTO strategy_references VALUES (?,?)',
+                       ((grant['grant_id'], ref) for ref in grant.get('bench_refs', ())))
+
+    @staticmethod
+    def load_grant(db, grant_id):
+        row = db.execute('SELECT * FROM strategy_grants WHERE grant_id=?', (grant_id,)).fetchone()
+        if row is None:
+            return None
+        record = dict(row)
+        record['bench_refs'] = [item['bench_ref'] for item in db.execute(
+            'SELECT bench_ref FROM strategy_references WHERE grant_id=? ORDER BY bench_ref', (grant_id,))]
+        return record
+
+    @staticmethod
+    def active_grant(db, lane):
+        rows = db.execute('''SELECT * FROM strategy_grants
+                             WHERE lane IN ('global', ?) AND invalidated=0
+                             ORDER BY granted_at DESC''', (lane,)).fetchall()
+        if not rows:
+            return None
+        # A scope-specific grant wins over a global one; newest grant breaks ties.
+        chosen = next((row for row in rows if row['lane'] == lane), rows[0])
+        grant = dict(chosen)
+        grant['bench_refs'] = [item['bench_ref'] for item in db.execute(
+            'SELECT bench_ref FROM strategy_references WHERE grant_id=? ORDER BY bench_ref',
+            (grant['grant_id'],))]
+        return grant
+
+    @staticmethod
+    def grants_referencing(db, bench_ref):
+        return [dict(row) for row in db.execute(
+            '''SELECT DISTINCT g.* FROM strategy_grants g
+               JOIN strategy_references r ON r.grant_id=g.grant_id
+               WHERE r.bench_ref=? AND g.invalidated=0''', (bench_ref,))]
+
+    @staticmethod
+    def invalidate_grant(db, grant_id, reason, when=None):
+        db.execute('''UPDATE strategy_grants SET invalidated=1, invalidated_at=?, invalid_reason=?
+                      WHERE grant_id=?''', (int(when if when is not None else time.time()), reason, grant_id))
+
+    @staticmethod
+    def list_strategy_state(db):
+        proposals = [json.loads(row['payload']) for row in db.execute(
+            'SELECT payload FROM strategy_proposals ORDER BY created_at DESC')]
+        evaluations = [json.loads(row['report']) for row in db.execute(
+            'SELECT report FROM strategy_evaluations ORDER BY evaluated_at DESC')]
+        grants = []
+        for row in db.execute('SELECT * FROM strategy_grants ORDER BY granted_at DESC'):
+            record = dict(row)
+            record['bench_refs'] = [item['bench_ref'] for item in db.execute(
+                'SELECT bench_ref FROM strategy_references WHERE grant_id=? ORDER BY bench_ref',
+                (record['grant_id'],))]
+            grants.append(record)
+        return proposals, evaluations, grants

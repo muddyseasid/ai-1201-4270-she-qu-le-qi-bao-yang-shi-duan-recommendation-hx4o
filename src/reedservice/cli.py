@@ -61,6 +61,20 @@ class Console:
             operations['feedback'] = store.feedback
         return operations[self.options.action](request)
 
+    def strategy(self):
+        request = read_input(self.options.input)
+        store = BenchDesk(self.options.db)
+        actions = {
+            'propose': store.propose_strategy,
+            'evaluate': store.evaluate_strategy,
+            'grant': store.grant_strategy,
+            'withdraw': store.withdraw_bench,
+        }
+        return actions[self.options.action](request, 'operator')
+
+    def strategy_status(self):
+        return BenchDesk(self.options.db).review_status()
+
     def launch(self):
         server = self.options
         serve(server.host, server.port, server.db, server.gateway)
@@ -93,6 +107,12 @@ class Console:
             terminal = choices.add_parser(command)
             terminal.add_argument('input')
             terminal.set_defaults(operation=cls.transact, action=code)
+        review = choices.add_parser('strategy-status')
+        review.set_defaults(operation=cls.strategy_status)
+        for name in ('propose', 'evaluate', 'grant', 'withdraw'):
+            terminal = choices.add_parser('strategy-' + name)
+            terminal.add_argument('input')
+            terminal.set_defaults(operation=cls.strategy, action=name)
         return cls(index.parse_args(args))
 
 

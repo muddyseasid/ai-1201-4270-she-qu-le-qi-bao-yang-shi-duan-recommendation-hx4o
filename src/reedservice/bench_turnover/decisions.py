@@ -21,6 +21,10 @@ def evaluate_priority(frame, policies):
     params = row.values
     tilt = number(frame.demand.repair_facts.get('turnover_bias', 0), 'turnover_bias', -1, 1)
     for ref, item in list(frame.available_benches.items()):
+        if frame.report_guard and report_is_future(item, frame.demand.at):
+            # Replay scoring must never lean on a turnover report dated after the query clock.
+            frame.reject(ref, 'future_turnover_report')
+            continue
         observed = item.repair_facts.get(params['field'])
         if observed is None or observed > params['ceiling']:
             frame.reject(ref, 'bench_overloaded')
@@ -34,6 +38,11 @@ def evaluate_priority(frame, policies):
 
 def projection(logit, value, tilt):
     return -logit - min(3., value / 8) + .5 * tilt
+
+
+def report_is_future(item, at):
+    readout = item.repair_facts.get('turnover_report')
+    return isinstance(readout, dict) and readout.get('time') is not None and readout['time'] > at
 
 def check_return_queue(record, maximum):
     measured = record.repair_facts.get('return_queue')

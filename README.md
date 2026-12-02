@@ -33,3 +33,20 @@ docker compose down
 如需更换本机监听端口，启动 Compose 时设置 `HTTP_PORT`。CLI 可用 `--db` 指定台账位置。
 
 `sample_data/reed_bench_availability.json` 保存可重放的台账变更和查询请求。服务应答包含发布版本、各模块所用配置、结果和降级原因。业务字段见 [接口与数据契约](docs/SPEC.md)，业务规则与单独的回归测试见 [规则和回归索引](docs/DEPTH.md)。
+
+## 返修率排序策略评审
+
+新排序策略不直接改台账，先提案、再用预约样例隔离重放，判定通过并获批后才在预约查询中接管：
+
+```sh
+PYTHONPATH=src python3 -m reedservice --db state/reedservice.sqlite3 strategy-propose proposal.json
+PYTHONPATH=src python3 -m reedservice --db state/reedservice.sqlite3 strategy-evaluate evaluation.json
+PYTHONPATH=src python3 -m reedservice --db state/reedservice.sqlite3 strategy-grant grant.json
+PYTHONPATH=src python3 -m reedservice --db state/reedservice.sqlite3 strategy-status
+PYTHONPATH=src python3 -m reedservice --db state/reedservice.sqlite3 strategy-withdraw withdrawal.json
+```
+
+- `strategy-evaluate` 的 `demand` 是一次 `book-bench` 请求；晚于其 `at` 的 `turnover_report` 不参与重放打分，并在 `future_reports_ignored` 中列出。
+- 候选策略让冷门乐器少一个可用首推（低于提案 `minimum_coverage`）时 `verdict.approvable=false`，`strategy-grant` 会被拒绝，预约首推继续走旧策略。
+- 机台撤回（专用接口或随 `releases` 的 `withdrawals`）会让引用该机台的批准立即失效；失效后 `book-bench` 应答不再带 `context.strategy_grant`。
+- HTTP 对应路由为 `/api/strategy/proposals`、`/api/strategy/evaluations`、`/api/strategy/grants`、`/api/strategy/withdrawals` 与 `/api/strategy/status`，均需发布者凭据。

@@ -17,12 +17,18 @@ EXPOSURE_ROUTE = '/api/outcomes'
 EXPERIMENT = False
 ROUTES = [
     ('GET', '/healthz', 'open'), ('GET', '/routes', 'open'), ('GET', '/api/status', 'publisher'),
+    ('GET', '/api/strategy/status', 'publisher'),
     ('POST', '/api/releases', 'publisher'), ('POST', LOOKUP_ROUTE, 'reader'),
+    ('POST', '/api/strategy/proposals', 'publisher'),
+    ('POST', '/api/strategy/evaluations', 'publisher'),
+    ('POST', '/api/strategy/grants', 'publisher'),
+    ('POST', '/api/strategy/withdrawals', 'publisher'),
 ]
 if EXPERIMENT:
     ROUTES.append(('POST', EXPOSURE_ROUTE, 'reader'))
 ROUTE_MAP = {(method, route): permission for method, route, permission in ROUTES}
-CONFLICTS = {'command_conflict', 'revision_conflict', 'feedback_conflict'}
+CONFLICTS = {'command_conflict', 'revision_conflict', 'feedback_conflict',
+             'proposal_exists', 'grant_exists'}
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,10 +143,20 @@ class RequestHandler(BaseHTTPRequestHandler):
                 return self.error(403, 'publisher_required', 'this identity can only query')
             desk = self.server.desk
             if method == 'GET':
+                if path == '/api/strategy/status':
+                    return self.response(200, desk.review_status())
                 return self.response(200, desk.status())
             body = self.request_body()
             if path == '/api/releases':
                 result = desk.publish(body)
+            elif path == '/api/strategy/proposals':
+                result = desk.propose_strategy(body, identity.actor)
+            elif path == '/api/strategy/evaluations':
+                result = desk.evaluate_strategy(body, identity.actor)
+            elif path == '/api/strategy/grants':
+                result = desk.grant_strategy(body, identity.actor)
+            elif path == '/api/strategy/withdrawals':
+                result = desk.withdraw_bench(body, identity.actor)
             else:
                 Gateway.enforce_time(identity, body)
                 result = desk.lookup(body, identity.actor) if path == LOOKUP_ROUTE else desk.feedback(body, identity.actor)

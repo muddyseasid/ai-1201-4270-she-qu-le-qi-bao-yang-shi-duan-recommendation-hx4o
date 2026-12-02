@@ -158,6 +158,8 @@ class WorkshopReview:
     withdrawn: set[str] = field(default_factory=set)
     bench_trace: dict = field(default_factory=dict)
     service_slots: list[dict] = field(default_factory=list)
+    # When True, reports dated later than the replay clock cannot feed ranking scores.
+    report_guard: bool = False
 
     def __post_init__(self):
         self.instrument_terms = self.instrument_terms or terms(self.demand.query)
